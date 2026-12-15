@@ -1,0 +1,153 @@
+# 构建 OsEasy-ToolKit 交付包并上传为 Actions 产物。
+#
+# 触发：
+#   - 推送 v* 标签
+#   - Pull Request
+#   - 手动 Run workflow（可勾选 release 直接发布 GitHub Release）
+#
+# 产物（来自 scripts/package.py）：
+#   - OsEasy-ToolKit-v<版本>-<时间戳>.zip  完整包
+#   - OsEasy-ToolKit-latest.zip            精简运行包
+#   - 对应的 .sha256 校验文件
+name: build
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "构建后发布到 GitHub Release"
+        type: boolean
+        default: false
+      tag:
+        description: "Release tag（如 v1.45.0；留空用当前 tag 或 pyproject 版本）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 仓库不含 Os-Easy 私有样本，这里跑不依赖样本的门禁。
+      - name: 结构自检
+        run: python main.py --selftest
+
+      - name: 编译门禁（含 3.8 语法）
+        run: python tests/win_check.py --only compile
+
+      - name: 分层与循环依赖检查
+        run: python tools/arch_check.py --strict
+
+      - name: 未定义全局名检查
+        run: python tools/check_undefined.py
+
+      - name: 打包（完整包 + 精简包）
+        run: python scripts/package.py
+
+      - name: 校验产物 SHA256
+        run: cd dist && sha256sum -c *.sha256
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: OsEasy-ToolKit-dist
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 写入 Job Summary
+        run: |
+          {
+            echo "## OsEasy-ToolKit 构建产物"
+            echo ""
+            echo "| 文件 | 大小 |"
+            echo "| --- | --- |"
+            for f in dist/*.zip; do
+              printf '| %s | %s |\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
+            done
+            echo ""
+            echo "### SHA256"
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.release == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: OsEasy-ToolKit-dist
+          path: dist
+
+      - name: 确定发布 tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          fi
+          if [ -z "$tag" ]; then
+            version="$(grep -m1 '^version[[:space:]]*=' pyproject.toml | cut -d'"' -f2)"
+            tag="v${version}"
+          fi
+          if [ -z "$tag" ] || [ "$tag" = "v" ]; then
+            echo "::error::无法确定发布 tag，请填写 workflow_dispatch 的 tag 输入"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "发布 tag: $tag"
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*.zip dist/*.sha256)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::dist 下没有构建产物"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --title "$TAG" --generate-notes --target "$GITHUB_SHA"
+          fi
