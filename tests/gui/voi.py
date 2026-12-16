@@ -159,6 +159,24 @@ def run(app):
     tab.tools.v_filter.set('全部')
     assert tab.tools.load_log()
 
+
+    # ---- 重启 VOI 客户端：按钮和确认契约（不在冒烟里真的杀进程）----
+    assert tab.state.btn_restart.cget("text") == "重启 VOI 客户端"
+    assert tab.tools.btn_restart.cget("text") == "重启 VOI 客户端"
+    assert hasattr(tab, "restart_client")
+    assert str(tab.tools.chk_config.cget("state")) == "normal"
+    assert tab.tools.v_config.get() is False
+    saved = notice.ask_yes_no
+    notice.ask_yes_no = lambda *a, **k: False
+    try:
+        assert tab.restart_client() is False
+        assert tab.tools.restart_client() is False
+    finally:
+        notice.ask_yes_no = saved
+    # 抓策略包控件已移除
+    assert not hasattr(tab.policy, "btn_capture")
+    assert not hasattr(tab.policy, "v_mode")
+
     # ---- 退出契约 ----
     tab.shutdown()
     assert tab._closing is True

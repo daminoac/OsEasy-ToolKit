@@ -12,6 +12,65 @@
 
 无。
 
+## [1.45.3] - 2026-12-16
+
+### 修复
+- PowerShell 模式投放后连不上任何主机：9030 的 kill3.bat 以 SYSTEM 身份执行，其 PATH 可能不含 WindowsPowerShell，裸 `powershell` 解析不到；改为 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` 绝对路径。下载器同时清掉系统代理（`$w.Proxy=$null`）并按 UTF-8 解码（`[Text.Encoding]::UTF8`），避免 WebClient 默认走代理或按系统 ANSI 解码 UTF-8 脚本。
+- 首次连接后状态立刻跳回「等待回连」但仍能执行命令：倒计时线程每秒通过 bg.post 排队的 `_set_state(STATE_WAITING, …)` 在回连成功后仍会执行并覆盖 ONLINE；另一个来源是 `_deploy_sent` 晚于 `_on_online` 执行时再次写等待状态并起倒计时。现在倒计时回调、超时处理都在执行时复查状态，`_deploy_sent` 发现已在线时不再改状态。
+- 频繁掉线重连、日志刷屏：重复投放会多起一个目标端脚本或多建一个同地址目标视图；新连接到达时服务端直接顶掉旧连接（不发 BYE），旧脚本 10 秒后重连又顶回去，两个脚本无限互踢。现在：两版目标端脚本新增同机同端口单实例互斥量（Python `CreateMutexW`、PowerShell `System.Threading.Mutex`），重复投放的新脚本直接退出；在线目标收到回连时先 ping 现有连接（2 秒），正常就给新连接发 BYE 令其退出、失败才替换；同一地址复用已有目标视图，已在线时拒绝重复投放并提示先断开。
+- `_on_lost` 的重复判死回调只处理一次。
+
+### 变更
+- `stop_with_timeout` 从 targetview.py 移到 shutdownall.py（targetview.py 到达 760 行结构上限）。
+
+### 验证
+- 已通过：新增 tests/cases/agent_resilience.py 4 个用例（模板单实例与 PowerShell cmd3 加固、在线去重探活、同地址复用/在线拒绝重复投放、倒计时/超时/部署回调状态竞态）；smoke ALL PASS、arch 282/0、undefined 0、selftest OK、win_check OK、界面冒烟、截图重拍一致。
+- 已通过：本地用 PowerShell 7.4.6 实际运行生成的 PowerShell 脚本与新的 cmd3 下载器（连接、HELLO4、PING/PWD、BYE；Linux 下替换了 SHOT 分支的 Windows.Forms 引用与 -WindowStyle）。
+- 未验证：真实 Windows 上 SYSTEM PATH 缺 WindowsPowerShell 的机器是否由此解决（本机为 Linux）；PowerShell 5.1 与 7 的差异（-WindowStyle、KeepAliveValues 等）；真实环境多脚本/多视图互踢的复现（用替身覆盖判定逻辑）。
+
+## [1.45.2] - 2026-12-15
+
+### 移除
+- 「VOI 还原」的抓策略包功能整体移除：被动抓包、本地 ZMQ 转发、ZMTP 帧切分、策略回包解析、`plugin.json` 临时改写与还原、抓包前体检与重连方式选择、已抓包文件解析（`features/voi/grab.py`、`domain/voi_policy.py`、`features/voi/policy.py` 的转发与解析部分、页面对应控件与悬停说明）。实测 1.45.0 的改还原方式本身已成功、抓包抓不到，抓包改用「抓包」页。
+- 「策略与补丁」子页的「还原 plugin.json」按钮移除（不再改写该配置）。
+
+### 新增
+- 重启 VOI 客户端：概览工具栏与「组件与日志」子页各有一个入口。按「结束全部 VoiClient.exe 进程（含子进程）→ 未被禁用时试 `sc start` → 禁用或启动失败时按服务登记的 BINARY_PATH_NAME 直接拉起 → 回查进程」执行，失败码翻成中文说明。
+- 「组件与日志」子页新增「服务被禁用时先改成「手动」」勾选：勾选后若服务启动类型为 DISABLED，重启前先把启动类型改成手动再起服务（一次系统改动，默认不勾）。
+
+### 变更
+- 「策略与补丁」子页仅保留 serveraddr 只读显示与 ImageManageHelper 补丁（打补丁 / 从备份还原 / 打开插件目录）。
+- `features/voi/policy.py` 只保留 `config_path` 与 `server_addr`；`state.snapshot()` 去掉 `pending` 字段。
+- `platform/win/voi_proc.py` 改为重启客户端专用：`restart_client` 取代原来的抓包用 `restart(state/process/none)`，去掉连接枚举与体检；保留 1058/1061/1056 等失败码翻译。
+- `platform/win/voi_ctl.py` 的 `restart_service` 不再被页面调用（SCM 停止/启动对 VoiClient 无效），保留为平台接口。
+- VOI 还原页改为双栏：左侧四个子页、右侧日志占满整列（原先日志挤在底部只有五行、右侧大面积空白）；四个子页补齐列权重，内容撑满左栏。
+
+### 验证
+- 已通过：`tests/smoke.py` 移除 7 个抓包相关用例、新增 `test_voi_restart_client`（正常路径、服务被禁用时直接拉起、勾选改手动后 sc start、sc start 失败回落拉起、杀进程失败报错、拉起后无进程报错）；界面冒烟新增重启按钮与「抓包控件已移除」断言。
+- 已通过：分层检查、未定义名检查、`main.py --selftest`、`tests/win_check.py`、截图重拍一致。
+- 未验证：真实 Windows 上结束 VoiClient 进程树后，`sc start` 或直接按 BINARY_PATH_NAME 拉起能否让它完整恢复运行；勾选改成手动启动类型后 `sc start` 是否成功。
+
+## [1.45.1] - 2026-12-15
+
+### 修复
+- 「VOI 还原」的抓策略包在现场必然失败：它只会执行 `sc stop` + `sc start`，而 `VoiClient` 的 `sc stop` 返回 1061（服务不接受停止控制）、`sc start` 返回 1058（服务被禁用），客户端从未重连，20 秒后固定报「客户端没有重新连接」。
+- 抓包计时的口径错误：固定从开始抓取算 20 秒，而不是从客户端真正连上转发端口那一刻开始算。
+
+### 新增
+- 被动抓包（默认方式）：用 raw socket 抓 678 端口现有流量，不需要重启任何组件；抓到策略回包即提前结束。
+- 抓包前体检：显示服务状态、启动类型（DISABLED/AUTO 等）、`VoiClient` 进程 PID 与到管理端的 TCP 连接数。
+- 转发方式可选三种重连手段：不重启、重启服务（可选先把被禁用的服务改成手动）、结束进程并重启；`sc` 失败码翻成中文说明（1058/1061/1053/1060 等）。
+- 抓包产物改为「按流拼接的原始字节 + 同名 `.json` 索引」，被动与转发两种方式同构，可离线解析。
+
+### 变更
+- 页面抓包区改为「方式」单选（被动抓包 / 本地转发）+「转发时怎么让客户端重连」下拉；选被动时重连控件自动置灰。
+- 抓取秒数上限由 120 放宽到 300；被动方式默认 60 秒。
+- 移除了原先把超时固定为 20 秒且必然走 SCM 的旧抓包实现，避免两条路径行为不一致。
+
+### 验证
+- 已通过：新增 4 个用例（`sc qc` 启动类型解析与 `sc config` 参数、1061/1058 文案翻译与命令行拆分、抓包文件「按流拼接 + 索引回流」、被动抓包在非 Windows 上明确拒绝）；界面冒烟新增抓包方式切换与置灰断言；分层检查、未定义名检查、selftest、截图重拍。
+- 未验证：真机上的被动抓包能否抓到 ZMTP 策略回包（需要管理员 + 现场有 678 连接）；「结束进程并重启」能否让 3 个进程的客户端树完整回来；改成手动启动类型后 `sc start` 是否成功。
+
 ## [1.45.0] - 2026-12-15
 
 ### 新增
