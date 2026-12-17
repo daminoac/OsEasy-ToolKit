@@ -6,7 +6,7 @@ Os-Easy 多媒体教学系统的协议分析与本机资产自检工具集。项
 
 | 项目 | 说明 |
 | --- | --- |
-| 当前版本 | 1.45.3 |
+| 当前版本 | 1.46.0 |
 | 运行环境 | Python 3.8 及以上；Windows 为主要目标平台，Linux 可运行除 Win32 原语外的功能 |
 | 依赖 | 仅标准库；Windows 64 位内置 psutil（随包分发，无需安装）；可选 Pillow（真实截屏）、root 权限（二层帧、netns 实验） |
 | 入口 | `python3 main.py`（图形界面）、`python3 main.py <子命令>`（命令行） |
@@ -23,14 +23,15 @@ Os-Easy 多媒体教学系统的协议分析与本机资产自检工具集。项
 3. [系统要求与兼容性](#3-系统要求与兼容性)
 4. [安装与运行](#4-安装与运行)
 5. [图形界面](#5-图形界面)
-6. [命令行](#6-命令行)
-7. [配置](#7-配置)
-8. [目录结构](#8-目录结构)
-9. [数据与兼容性](#9-数据与兼容性)
-10. [已知限制](#10-已知限制)
-11. [安全与合规](#11-安全与合规)
-12. [开发与测试](#12-开发与测试)
-13. [版本策略与文档](#13-版本策略与文档)
+6. [关键操作](#6-关键操作)
+7. [命令行](#7-命令行)
+8. [配置](#8-配置)
+9. [目录结构](#9-目录结构)
+10. [数据与兼容性](#10-数据与兼容性)
+11. [已知限制](#11-已知限制)
+12. [安全与合规](#12-安全与合规)
+13. [开发与测试](#13-开发与测试)
+14. [版本策略与文档](#14-版本策略与文档)
 [附录 A：端口与协议速查](#附录-a端口与协议速查)
 [附录 B：常见问题](#附录-b常见问题)
 [许可](#许可)
@@ -544,6 +545,14 @@ Python 模式的解释器可选 `auto`、`python`、`py -3`、`python3`。`auto`
 单次探测超时 8 秒；判为断开后会保留文件浏览的当前目录，重连回来仍停在该目录。
 所有目标共用一个脚本服务与一个反连端口。
 
+Agent 由 9030 投放到目标机后以 SYSTEM 身份运行在会话 0（服务会话），那里没有交互桌面。
+收到抓屏请求时，Agent 会启用 SeTcbPrivilege 等特权，用 `WTSGetActiveConsoleSessionId` /
+`WTSEnumerateSessions` 找活动用户会话（优先活动控制台会话），`WTSQueryUserToken` 取用户令牌，
+`DuplicateTokenEx` 转为主令牌，再以 `CreateProcessAsUser`（`lpDesktop=winsta0\default`，隐藏窗口）
+在该用户会话里启动一个同脚本的 worker 抓屏：Python 模式用同一个 `python.exe -c` 执行内嵌 worker，
+PowerShell 模式用 `powershell.exe -EncodedCommand`；worker 用 GDI `BitBlt` 抓整个虚拟桌面并生成 PNG
+回传。没有用户登录到桌面时截图会失败并给出原因。
+
 ```
 python3 -m oseasy_toolkit agent --help
 ```
@@ -671,8 +680,9 @@ TCP 会话仅 `raw` 模式可见。
 ```
 OsEasy-ToolKit/
 ├── main.py                 # 唯一入口：无参启动图形界面，子命令进入命令行
-├── run_gui.py              # 兼容入口，转调 main.py
 ├── pyproject.toml          # 打包与入口点定义
+├── BUILD-INFO.txt          # 最近一次打包的版本与文件清单（打包时生成）
+├── .github/workflows/      # Windows 侧验证工作流
 ├── oseasy_toolkit/
 │   ├── config/             # 可配置的值（唯一来源）
 │   ├── core/               # 纯函数：协议、端口、传输、路径判定
@@ -684,9 +694,13 @@ OsEasy-ToolKit/
 │   ├── regress/            # 回归编排与观测
 │   └── app/                # 装配层：图形界面与命令行
 ├── tests/                  # 自检与界面冒烟
-├── tools/                  # 分层检查、未定义名检查、CI 规格导出
-├── scripts/                # 打包与截图
-└── docs/                   # 架构说明、分析报告、变更日志与截图
+├── tools/                  # 分层检查、未定义名检查、CI 规格导出、截图脚本
+├── scripts/                # 打包、截图调度、站点生成
+├── docs/                   # 架构说明、分析报告、变更日志与截图
+├── dist/                   # 交付包产物（git 忽略）
+├── outputs/                # 运行产物：VOI 备份、导出 dump 等（git 忽略）
+├── captures/               # 抓包产物（git 忽略）
+└── logs/                   # 运行日志（git 忽略）
 ```
 
 分层规则由 `tools/arch_check.py` 强制：`core(0) < domain(1) < platform/reporting(2) <

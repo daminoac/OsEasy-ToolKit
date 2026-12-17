@@ -60,6 +60,18 @@ def _prepare():
 _prepare()
 os.environ['OSEASY_VOI_DIR'] = VOI_DIR
 os.environ['OSEASY_VOI_OSINFO'] = VOI_OSINFO
+# 备份/dump 写临时目录，不污染仓库根的 outputs/
+os.environ['OSEASY_OUTPUT_DIR'] = tempfile.mkdtemp(prefix='voi_out_')
+
+
+def _dump_byte(offset):
+    """读 dump 文件某个偏移的字节；文件正在被后台重写（wb 截断瞬间）时返回 -1。"""
+    try:
+        with open(VOI_OSINFO, 'rb') as fh:
+            data = fh.read()
+    except OSError:
+        return -1
+    return data[offset] if len(data) > offset else -1
 
 
 def _yes(*_args, **_kwargs):
@@ -109,8 +121,7 @@ def run(app):
     notice.ask_yes_no = _yes
     try:
         assert tab.mode.write() is True
-        pump_until(app, lambda: open(VOI_OSINFO, 'rb').read()[0xFD5] == 0,
-                   timeout=6.0)
+        pump_until(app, lambda: _dump_byte(0xFD5) == 0, timeout=6.0)
     finally:
         notice.ask_yes_no = keep
     raw = open(VOI_OSINFO, 'rb').read()
@@ -126,7 +137,7 @@ def run(app):
     notice.ask_yes_no = _yes
     try:
         assert tab.mode.rollback() is True
-        pump_until(app, lambda: open(VOI_OSINFO, 'rb').read()[0xFD5] == 1, timeout=6.0)
+        pump_until(app, lambda: _dump_byte(0xFD5) == 1, timeout=6.0)
     finally:
         notice.ask_yes_no = keep
     assert open(VOI_OSINFO, 'rb').read()[0xFD5] == 1
